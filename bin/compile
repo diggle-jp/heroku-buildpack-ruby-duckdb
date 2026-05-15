@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+build_dir=${1:-}
+cache_dir=${2:-}
+env_dir=${3:-}
+buildpack_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+default_duckdb_version="1.5.2"
+
+header() {
+  echo "-----> $*"
+}
+
+indent() {
+  sed -u 's/^/       /'
+}
+
+fail() {
+  echo " !     $*" >&2
+  exit 1
+}
+
+read_env() {
+  local name=$1
+  local fallback=${2:-}
+
+  if [[ -n "${!name:-}" ]]; then
+    printf '%s' "${!name}"
+  elif [[ -n "$env_dir" && -f "$env_dir/$name" ]]; then
+    tr -d '\r\n' < "$env_dir/$name"
+  else
+    printf '%s' "$fallback"
+  fi
+}
+
+duckdb_version_from_lockfile() {
+  local lockfile="$build_dir/Gemfile.lock"
+
+  [[ -f "$lockfile" ]] || return 1
+
+  awk '
+    $1 == "duckdb" {
+      version = $2
+      gsub(/[()]/, "", version)
+      split(version, parts, ".")
+      if (parts[1] && parts[2] && parts[3]) {
+        print parts[1] "." parts[2] "." parts[3]
+      }
+      exit 0
+    }
+  ' "$lockfile"
+}
+
+detect_arch() {
+  case "$(uname -m)" in
+    x86_64|amd64)
+      echo "amd64"
+      ;;
+    arm64|aarch64)
+      echo "arm64"
+      ;;
+    *)
+      fail "Unsupported CPU architecture: $(uname -m)"
+      ;;
+  esac
+}
+
+download() {
+  local url=$1
+  local output=$2
+  local timeout=${DUCKDB_DOWNLOAD_TIMEOUT:-300}
+
+  if command -v curl >/dev/null 2>&1; then
+    curl --fail --location --retry 3 --retry-delay 2 --max-time "$timeout" --silent --show-error "$url" --output "$output"
+  elif command -v wget >/dev/null 2>&1; then
+    wget --quiet --tries=3 --timeout="$timeout" --output-document="$output" "$url"
+  else
+    fail "curl or wget is required to download DuckDB."
+  fi
+}
+
+[[ -n "$build_dir" && -n "$cache_dir" && -n "$env_dir" ]] || fail "Usage: bin/compile BUILD_DIR CACHE_DIR ENV_DIR"
+[[ -d "$build_dir" ]] || fail "Build directory does not exist: $build_dir"
+
+configured_version="$(read_env DUCKDB_VERSION)"
+if [[ -n "$configured_version" ]]; then
+  duckdb_version="$configured_version"
+else
+  duckdb_version="$(duckdb_version_from_lockfile || true)"
+  duckdb_version="${duckdb_version:-$default_duckdb_version}"
+fi
+
+duckdb_arch="$(read_env DUCKDB_ARCH "$(detect_arch)")"
+duckdb_sha256="$(read_env DUCKDB_SHA256)"
+asset_name="libduckdb-linux-${duckdb_arch}.zip"
+download_url="https://github.com/duckdb/duckdb/releases/download/v${duckdb_version}/${asset_name}"
+
+vendor_dir="$build_dir/vendor"
+duckdb_dir="$vendor_dir/duckdb"
+duckdb_lib_dir="$duckdb_dir/lib"
+duckdb_include_dir="$duckdb_dir/include"
+cache_file="$cache_dir/${asset_name%.zip}-${duckdb_version}.zip"
+
+header "Installing DuckDB ${duckdb_version}"
+echo "Using ${asset_name}" | indent
+
+mkdir -p "$cache_dir" "$duckdb_lib_dir" "$duckdb_include_dir"
+
+if [[ -f "$cache_file" ]]; then
+  echo "Reusing cached DuckDB archive" | indent
+else
+  tmp_file="$(mktemp "${cache_dir}/duckdb-download.XXXXXX")"
+  echo "Downloading ${download_url}" | indent
+  download "$download_url" "$tmp_file"
+
+  if [[ -n "$duckdb_sha256" ]]; then
+    actual_sha256="$(shasum -a 256 "$tmp_file" | awk '{print $1}')"
+    [[ "$actual_sha256" == "$duckdb_sha256" ]] || fail "DuckDB archive checksum mismatch."
+  fi
+
+  mv "$tmp_file" "$cache_file"
+fi
+
+tmp_extract_dir="$(mktemp -d "${cache_dir}/duckdb-extract.XXXXXX")"
+trap 'rm -rf "$tmp_extract_dir"' EXIT
+
+unzip -oq "$cache_file" -d "$tmp_extract_dir"
+
+[[ -f "$tmp_extract_dir/libduckdb.so" ]] || fail "DuckDB archive did not contain libduckdb.so."
+[[ -f "$tmp_extract_dir/duckdb.h" ]] || fail "DuckDB archive did not contain duckdb.h."
+
+cp "$tmp_extract_dir/libduckdb.so" "$duckdb_lib_dir/"
+cp "$tmp_extract_dir"/duckdb.* "$duckdb_include_dir/"
+
+mkdir -p "$build_dir/.profile.d"
+cat > "$build_dir/.profile.d/duckdb.sh" <<'EOF'
+export DUCKDB_HOME="${DUCKDB_HOME:-$HOME/vendor/duckdb}"
+export LD_LIBRARY_PATH="$DUCKDB_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+EOF
+
+cat > "$buildpack_dir/export" <<EOF
+export DUCKDB_HOME="$duckdb_dir"
+export BUNDLE_BUILD__DUCKDB="--with-duckdb-include=$duckdb_include_dir --with-duckdb-lib=$duckdb_lib_dir"
+export CPATH="$duckdb_include_dir\${CPATH:+:\$CPATH}"
+export LIBRARY_PATH="$duckdb_lib_dir\${LIBRARY_PATH:+:\$LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$duckdb_lib_dir\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+EOF
+
+header "DuckDB installed"
+echo "Headers: $duckdb_include_dir" | indent
+echo "Library: $duckdb_lib_dir" | indent
