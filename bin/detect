@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-build_dir=${1:-}
+if [[ -n "${CNB_BUILDPACK_DIR:-}" || $# -ge 2 ]]; then
+  build_dir=$PWD
+  fail_status=100
+else
+  build_dir=${1:-}
+  fail_status=1
 
-if [[ -z "$build_dir" ]]; then
-  echo "Usage: bin/detect BUILD_DIR" >&2
-  exit 1
+  if [[ -z "$build_dir" ]]; then
+    echo "Usage: bin/detect BUILD_DIR" >&2
+    exit 1
+  fi
 fi
 
 if [[ -f "$build_dir/Gemfile" ]] && grep -Eq "^[[:space:]]*gem[[:space:]]+['\"]duckdb['\"]" "$build_dir/Gemfile"; then
@@ -19,4 +25,4 @@ if [[ -f "$build_dir/Gemfile.lock" ]] && grep -Eq "^[[:space:]]{4}duckdb[[:space
 fi
 
 echo "Ruby DuckDB buildpack requires a Gemfile with gem 'duckdb'." >&2
-exit 1
+exit "$fail_status"
