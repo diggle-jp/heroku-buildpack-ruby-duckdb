@@ -25,19 +25,16 @@ At runtime, the classic buildpack writes `.profile.d/duckdb.sh` so
 ## Cloud Native Buildpack
 
 Fir-generation apps, and Cedar apps on the `cnb` stack, cannot use the classic
-buildpack. Package this repository and point `project.toml` at the package.
-Place it before `heroku/ruby`.
+buildpack. Point `project.toml` at a published `.cnb` package, before
+`heroku/ruby`. Cedar apps that still use classic buildpacks keep the git URL
+and do not need these packages.
 
-Package a clean checkout, so the archive does not include `.git`. With more
-than one target, `pack` writes one file per architecture, such as
-`ruby-duckdb-linux-amd64.cnb`.
+Published packages are GitHub Release assets:
 
-```bash
-pack buildpack package ruby-duckdb.cnb --config ./package.toml --format file
+```text
+https://github.com/diggle-jp/heroku-buildpack-ruby-duckdb/releases/download/v0.1.0/ruby-duckdb-linux-amd64.cnb
+https://github.com/diggle-jp/heroku-buildpack-ruby-duckdb/releases/download/v0.1.0/ruby-duckdb-linux-arm64.cnb
 ```
-
-Publish `ruby-duckdb.cnb` at a URL the Heroku build can download, then add it to
-the app:
 
 ```toml
 [_]
@@ -45,7 +42,7 @@ schema-version = "0.2"
 
 [[io.buildpacks.group]]
 id = "diggle-jp/ruby-duckdb"
-uri = "https://example.com/ruby-duckdb.cnb"
+uri = "https://github.com/diggle-jp/heroku-buildpack-ruby-duckdb/releases/download/v0.1.0/ruby-duckdb-linux-amd64.cnb"
 
 [[io.buildpacks.group]]
 id = "heroku/ruby"
@@ -53,6 +50,19 @@ id = "heroku/ruby"
 [[io.buildpacks.group]]
 id = "heroku/procfile"
 ```
+
+To publish a new package, use a clean checkout so the archive does not include
+`.git`. With more than one target, `pack` writes one file per architecture,
+such as `ruby-duckdb-linux-amd64.cnb`.
+
+```bash
+pack buildpack package ruby-duckdb.cnb --config ./package.toml --format file
+```
+
+Create a GitHub Release for a new tag, attach the `.cnb` files as assets, then
+update each app's `project.toml` `uri` to the new tag and file name. Keep the
+tag in `buildpack.toml` `version` aligned with the release tag without the
+leading `v`.
 
 The CNB stores the library in a launch layer. The lifecycle adds that layer's
 `lib` directory to `LD_LIBRARY_PATH`, so the app does not use `.profile.d`.
