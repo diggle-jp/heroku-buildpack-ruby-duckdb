@@ -1,0 +1,17 @@
+api = "0.10"
+
+[buildpack]
+id = "diggle-jp/ruby-duckdb"
+version = "0.1.0"
+name = "Ruby DuckDB"
+
+[[stacks]]
+id = "*"
+
+[[targets]]
+os = "linux"
+arch = "amd64"
+
+[[targets]]
+os = "linux"
+arch = "arm64"
